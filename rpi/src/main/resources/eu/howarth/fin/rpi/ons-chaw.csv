@@ -3,8 +3,8 @@
 "Source dataset ID","MM23"
 "PreUnit",""
 "Unit","Index, base year = 100"
-"Release date","18-11-2026"
-"Next release","16 December 2026"
+"Release date","16-12-2026"
+"Next release","20 January 2027"
 "Important notes",
 "1987","101.9"
 "1988","106.9"
@@ -682,3 +682,4 @@
 "2026 AUG","421.6"
 "2026 SEP","422.1"
 "2026 OCT","424.5"
+"2026 NOV","423.8"
