@@ -3,6 +3,7 @@ package eu.howarth.fin.planning;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.time.YearMonth;
+import java.util.List;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -19,8 +20,28 @@ public record Investment(
         Optional<YearMonth> contributionEnd,
         Optional<YearMonth> drawdownStart,
         Optional<BigDecimal> monthlyDrawdown,
-        BigDecimal drawdownGrowthRate
+        BigDecimal drawdownGrowthRate,
+        List<InvestmentChange> changes
 ) implements FinancialItem {
+
+    public Investment {
+        changes = List.copyOf(changes);
+    }
+
+    public Investment(String name, String description, YearMonth start, BigDecimal startValue,
+                      BigDecimal annualGrowthRate, Optional<YearMonth> contributionStart,
+                      Optional<BigDecimal> monthlyContribution, BigDecimal contributionGrowthRate,
+                      Optional<YearMonth> contributionEnd, Optional<YearMonth> drawdownStart,
+                      Optional<BigDecimal> monthlyDrawdown, BigDecimal drawdownGrowthRate) {
+        this(name, description, start, startValue, annualGrowthRate, contributionStart, monthlyContribution,
+                contributionGrowthRate, contributionEnd, drawdownStart, monthlyDrawdown, drawdownGrowthRate, List.of());
+    }
+
+    public Investment withChanges(InvestmentChange... changes) {
+        return new Investment(name, description, start, startValue, annualGrowthRate, contributionStart,
+                monthlyContribution, contributionGrowthRate, contributionEnd, drawdownStart, monthlyDrawdown,
+                drawdownGrowthRate, List.of(changes));
+    }
 
     @Override
     public NavigableMap<YearMonth, BigDecimal> positions(YearMonth from, YearMonth to) {
@@ -31,7 +52,7 @@ public record Investment(
 
     @Override
     public NavigableMap<YearMonth, BigDecimal> flows(YearMonth from, YearMonth to) {
-        if (drawdownStart.isEmpty() && monthlyContribution.isEmpty()) return new TreeMap<>();
+        if (drawdownStart.isEmpty() && monthlyContribution.isEmpty() && changes.isEmpty()) return new TreeMap<>();
         NavigableMap<YearMonth, BigDecimal> result = new TreeMap<>();
         iterate(from, to, (month, pot, flow) -> {
             if (flow.compareTo(BigDecimal.ZERO) != 0) result.put(month, flow);
@@ -57,6 +78,19 @@ public record Investment(
 
             pot = pot.multiply(potFactor, MathContext.DECIMAL64);
 
+            // Sales come first in a month, after growth: a percentage is of the grown pot.
+            BigDecimal saleToCash = BigDecimal.ZERO;
+            BigDecimal grown = pot;
+            for (InvestmentChange change : changes) {
+                if (change instanceof InvestmentChange.Sale sale && sale.date().equals(current)) {
+                    BigDecimal wanted = sale.amount().orElseGet(
+                            () -> grown.multiply(sale.percent().orElseThrow()).movePointLeft(2));
+                    BigDecimal sold = wanted.min(pot);
+                    pot = pot.subtract(sold);
+                    saleToCash = saleToCash.add(sold);
+                }
+            }
+
             // Drawdown always takes priority if contributionEnd and drawdownStart ever overlap.
             YearMonth month = current;
             boolean inDrawdown = drawdownStart.isPresent() && !month.isBefore(drawdownStart.get());
@@ -64,14 +98,14 @@ public record Investment(
                     && !month.isBefore(effectiveContributionStart)
                     && contributionEnd.map(e -> !month.isAfter(e)).orElse(true);
 
-            BigDecimal flow = BigDecimal.ZERO;
+            BigDecimal flow = saleToCash;
             if (inDrawdown) {
                 BigDecimal draw = drawdown.min(pot);
                 pot = pot.subtract(draw).max(BigDecimal.ZERO);
-                flow = draw;
+                flow = flow.add(draw);
             } else if (inContribution) {
                 pot = pot.add(contribution);
-                flow = contribution.negate();
+                flow = flow.subtract(contribution);
             }
 
             if (!current.isBefore(from)) {
