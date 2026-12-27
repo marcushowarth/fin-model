@@ -71,6 +71,13 @@ public record Investment(
         BigDecimal drawdown = monthlyDrawdown.orElse(BigDecimal.ZERO);
         YearMonth effectiveContributionStart = contributionStart.orElse(start);
         YearMonth current = start;
+        List<InvestmentChange.DrawdownChange> pendingChanges = changes.stream()
+                .filter(c -> c instanceof InvestmentChange.DrawdownChange)
+                .map(c -> (InvestmentChange.DrawdownChange) c)
+                .sorted(java.util.Comparator.comparing(InvestmentChange::date))
+                .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
+        boolean drawdownBegun = false;
+        boolean drawdownStopped = false;
 
         while (!current.isAfter(to) && pot.compareTo(BigDecimal.ZERO) > 0) {
             // Position recorded before this month's growth/contribution/drawdown — opening balance
@@ -93,7 +100,14 @@ public record Investment(
 
             // Drawdown always takes priority if contributionEnd and drawdownStart ever overlap.
             YearMonth month = current;
-            boolean inDrawdown = drawdownStart.isPresent() && !month.isBefore(drawdownStart.get());
+            if (drawdownStart.isPresent() && !month.isBefore(drawdownStart.get())) drawdownBegun = true;
+            while (!pendingChanges.isEmpty() && !pendingChanges.getFirst().date().isAfter(month)) {
+                var change = pendingChanges.removeFirst();
+                drawdown = change.monthlyDrawdown();
+                drawdownStopped = drawdown.signum() == 0;
+                if (drawdownStart.isEmpty()) drawdownBegun = true;
+            }
+            boolean inDrawdown = drawdownBegun && !drawdownStopped;
             boolean inContribution = !inDrawdown && monthlyContribution.isPresent()
                     && !month.isBefore(effectiveContributionStart)
                     && contributionEnd.map(e -> !month.isAfter(e)).orElse(true);
