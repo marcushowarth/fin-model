@@ -205,6 +205,109 @@ class FinancialModelTest {
         assertFalse(proj.itemFlows().containsKey("flat"));
     }
 
+    // --- Sales into another investment ---
+
+    private static final YearMonth APR = YearMonth.of(2024, 4);
+    private static final YearMonth JUN = YearMonth.of(2024, 6);
+
+    private static Investment pot(String name, YearMonth start, String value) {
+        return new Investment(name, "", start, bd(value), BigDecimal.ZERO, Optional.empty(), Optional.empty(),
+                BigDecimal.ZERO, Optional.empty(), Optional.empty(), Optional.empty(), BigDecimal.ZERO);
+    }
+
+    private static InvestmentChange.Sale saleInto(String target, YearMonth date, String amount) {
+        return new InvestmentChange.Sale(date, Optional.of(bd(amount)), Optional.empty(), Optional.of(target));
+    }
+
+    private static InvestmentChange.Sale percentInto(String target, YearMonth date, String percent) {
+        return new InvestmentChange.Sale(date, Optional.empty(), Optional.of(bd(percent)), Optional.of(target));
+    }
+
+    @Test
+    void transfer_targetPotRisesFromTheMonthAfterTheSale_sourceShowsNoCashFlow() {
+        var proj = new FinancialModel(List.of(
+                pot("SIPP", JAN, "100000").withChanges(saleInto("SIPP cash", MAR, "30000")),
+                pot("SIPP cash", JAN, "0")
+        )).project(JAN, JUN);
+
+        assertAmount("100000", proj.itemPositions().get("SIPP").get(MAR));
+        assertAmount("70000", proj.itemPositions().get("SIPP").get(APR));
+        assertAmount("0", proj.itemPositions().get("SIPP cash").get(MAR));
+        assertAmount("30000", proj.itemPositions().get("SIPP cash").get(APR));
+        assertFalse(proj.itemFlows().containsKey("SIPP"));
+    }
+
+    @Test
+    void transfer_cashPositionAndNetWorthAreUnchanged() {
+        var proj = new FinancialModel(List.of(
+                pot("SIPP", JAN, "100000").withChanges(saleInto("SIPP cash", MAR, "30000")),
+                pot("SIPP cash", JAN, "0")
+        )).project(JAN, JUN);
+
+        proj.cashPosition().values().forEach(v -> assertAmount("0", v));
+        proj.netWorth().values().forEach(v -> assertAmount("100000", v));
+    }
+
+    @Test
+    void transfer_percentageUsesTheSourcePotAfterItsEarlierSales() {
+        var proj = new FinancialModel(List.of(
+                pot("A", JAN, "100000").withChanges(percentInto("B", FEB, "50"), percentInto("B", MAR, "50")),
+                pot("B", JAN, "0")
+        )).project(JAN, JUN);
+
+        assertAmount("50000", proj.itemPositions().get("B").get(MAR));
+        assertAmount("75000", proj.itemPositions().get("B").get(APR));
+    }
+
+    @Test
+    void transfer_aChain_isResolvedInOrderWhateverTheListOrder() {
+        var proj = new FinancialModel(List.of(
+                pot("C", JAN, "0"),
+                pot("B", JAN, "0").withChanges(percentInto("C", MAR, "100")),
+                pot("A", JAN, "1000").withChanges(saleInto("B", FEB, "1000"))
+        )).project(JAN, JUN);
+
+        assertAmount("1000", proj.itemPositions().get("B").get(MAR));
+        assertFalse(proj.itemPositions().get("B").containsKey(APR), "B sold out, so it ends");
+        assertAmount("1000", proj.itemPositions().get("C").get(APR));
+    }
+
+    @Test
+    void transfer_aLoopIsRejected() {
+        var ex = assertThrows(IllegalArgumentException.class, () -> new FinancialModel(List.of(
+                pot("A", JAN, "100").withChanges(saleInto("B", FEB, "10")),
+                pot("B", JAN, "100").withChanges(saleInto("A", FEB, "10"))
+        )).project(JAN, JUN));
+        assertTrue(ex.getMessage().contains("loop"), ex.getMessage());
+
+        assertThrows(IllegalArgumentException.class, () -> new FinancialModel(List.of(
+                pot("A", JAN, "100").withChanges(saleInto("A", FEB, "10"))
+        )).project(JAN, JUN));
+    }
+
+    @Test
+    void transfer_aMissingOrNonInvestmentTargetIsRejected() {
+        var missing = assertThrows(IllegalArgumentException.class, () -> new FinancialModel(List.of(
+                pot("A", JAN, "100").withChanges(saleInto("nowhere", FEB, "10"))
+        )).project(JAN, JUN));
+        assertTrue(missing.getMessage().contains("nowhere"), missing.getMessage());
+
+        assertThrows(IllegalArgumentException.class, () -> new FinancialModel(List.of(
+                pot("A", JAN, "100").withChanges(saleInto("bank", FEB, "10")),
+                new BankAccount("bank", "", bd("5"))
+        )).project(JAN, JUN));
+    }
+
+    @Test
+    void transfer_intoAnInvestmentThatStartsLater_isAddedToItsStartingValue() {
+        var proj = new FinancialModel(List.of(
+                pot("A", JAN, "100").withChanges(saleInto("B", FEB, "40")),
+                pot("B", MAR, "10")
+        )).project(JAN, JUN);
+
+        assertAmount("50", proj.itemPositions().get("B").get(MAR));
+    }
+
     private static void assertAmount(String expected, BigDecimal actual) {
         assertEquals(0, new BigDecimal(expected).compareTo(actual),
                 () -> "Expected " + expected + " but was " + actual);
