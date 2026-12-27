@@ -268,4 +268,166 @@ class InvestmentTest {
         assertEquals(0, new BigDecimal("800").compareTo(flows.get(JAN_2034)),
                 "Drawdown should win even though contributionEnd is later");
     }
+
+    // --- Dated changes: sale to cash ---
+
+    private static final YearMonth JUN_2024 = YearMonth.of(2024, 6);
+
+    @Test
+    void sale_fixedAmount_lowersPotFromItsMonthAndFlowsToCash() {
+        var inv = STATIC.withChanges(InvestmentChange.Sale.ofAmount(JUN_2024, new BigDecimal("10000")));
+
+        var pos = inv.positions(JAN_2024, YearMonth.of(2024, 8));
+        assertEquals(0, new BigDecimal("50000").compareTo(pos.get(JUN_2024)), "opening balance of the sale month");
+        assertEquals(0, new BigDecimal("40000").compareTo(pos.get(YearMonth.of(2024, 7))));
+        assertEquals(0, new BigDecimal("10000").compareTo(inv.flows(JAN_2024, YearMonth.of(2024, 8)).get(JUN_2024)));
+    }
+
+    private static BigDecimal d(String v) { return new BigDecimal(v); }
+
+    private static InvestmentChange.Sale salePercent(YearMonth date, String percent) {
+        return new InvestmentChange.Sale(date, Optional.empty(), Optional.of(d(percent)), Optional.empty());
+    }
+
+    @Test
+    void sale_percentage_takesThatShareOfThePotAfterGrowth() {
+        var growing = new Investment("X", "", JAN_2024, d("100000"), d("0.12"),
+                Optional.empty(), Optional.empty(), BigDecimal.ZERO, Optional.empty(),
+                Optional.empty(), Optional.empty(), BigDecimal.ZERO);
+        var withSale = growing.withChanges(salePercent(JUN_2024, "25"));
+
+        var cash = withSale.flows(JAN_2024, JUN_2024).get(JUN_2024);
+        var opening = growing.positions(JAN_2024, JUN_2024).get(JUN_2024);
+        var grown = opening.multiply(BigDecimal.valueOf(Math.pow(1.12, 1.0 / 12)));
+        assertEquals(0, grown.multiply(d("0.25")).setScale(4, java.math.RoundingMode.HALF_UP)
+                .compareTo(cash.setScale(4, java.math.RoundingMode.HALF_UP)));
+    }
+
+    @Test
+    void sale_largerThanThePot_isCappedAndTheItemEnds() {
+        var inv = STATIC.withChanges(InvestmentChange.Sale.ofAmount(JUN_2024, d("90000")));
+
+        assertEquals(0, d("50000").compareTo(inv.flows(JAN_2024, YearMonth.of(2024, 9)).get(JUN_2024)));
+        assertTrue(inv.positions(JAN_2024, YearMonth.of(2024, 9)).lastKey().equals(JUN_2024),
+                "no position after the pot is gone");
+    }
+
+    @Test
+    void sale_beforeStartOrAfterTheRange_doesNothing() {
+        var before = STATIC.withChanges(InvestmentChange.Sale.ofAmount(YearMonth.of(2023, 6), d("10000")));
+        assertTrue(before.flows(JAN_2024, YearMonth.of(2024, 6)).isEmpty());
+        assertEquals(0, d("50000").compareTo(before.positions(JAN_2024, YearMonth.of(2024, 6)).get(JUN_2024)));
+
+        var after = STATIC.withChanges(InvestmentChange.Sale.ofAmount(YearMonth.of(2030, 6), d("10000")));
+        assertTrue(after.flows(JAN_2024, YearMonth.of(2024, 6)).isEmpty());
+    }
+
+    @Test
+    void sale_growthCarriesOnFromTheLowerPot() {
+        var growing = SIPP_GROWING.withChanges(InvestmentChange.Sale.ofAmount(JUN_2024, d("50000")));
+        var factor = Math.pow(1.05, 1.0 / 12);
+
+        var jun = growing.positions(JAN_2024, YearMonth.of(2024, 7));
+        var afterSale = jun.get(JUN_2024).multiply(BigDecimal.valueOf(factor)).subtract(d("50000"));
+        assertEquals(0, afterSale.setScale(6, java.math.RoundingMode.HALF_UP)
+                .compareTo(jun.get(YearMonth.of(2024, 7)).setScale(6, java.math.RoundingMode.HALF_UP)));
+    }
+
+    @Test
+    void sale_twoSalesApplyInDateOrderWhateverTheListOrder() {
+        var inv = STATIC.withChanges(
+                InvestmentChange.Sale.ofAmount(YearMonth.of(2024, 9), d("5000")),
+                InvestmentChange.Sale.ofAmount(JUN_2024, d("10000")));
+
+        var flows = inv.flows(JAN_2024, YearMonth.of(2024, 12));
+        assertEquals(0, d("10000").compareTo(flows.get(JUN_2024)));
+        assertEquals(0, d("5000").compareTo(flows.get(YearMonth.of(2024, 9))));
+        assertEquals(0, d("35000").compareTo(inv.positions(JAN_2024, YearMonth.of(2024, 12)).get(YearMonth.of(2024, 12))));
+    }
+
+    @Test
+    void sale_percentagesCompound_laterSaleTakesFromWhatIsLeft() {
+        var inv = STATIC.withChanges(
+                salePercent(YearMonth.of(2024, 9), "50"),
+                salePercent(JUN_2024, "50"));
+
+        var flows = inv.flows(JAN_2024, YearMonth.of(2024, 12));
+        assertEquals(0, d("25000").compareTo(flows.get(JUN_2024)));
+        assertEquals(0, d("12500").compareTo(flows.get(YearMonth.of(2024, 9))));
+    }
+
+    @Test
+    void sale_inTheSameMonthAsDrawdown_bothApply_saleFirst() {
+        var inv = new Investment("X", "", JAN_2024, d("50000"), BigDecimal.ZERO,
+                Optional.empty(), Optional.empty(), BigDecimal.ZERO, Optional.empty(),
+                Optional.of(JUN_2024), Optional.of(d("1000")), BigDecimal.ZERO)
+                .withChanges(salePercent(JUN_2024, "50"));
+
+        assertEquals(0, d("26000").compareTo(inv.flows(JAN_2024, JUN_2024).get(JUN_2024)));
+        assertEquals(0, d("24000").compareTo(inv.positions(JAN_2024, YearMonth.of(2024, 7)).get(YearMonth.of(2024, 7))));
+    }
+
+    // --- Dated changes: drawdown change ---
+
+    private static final YearMonth JAN_2030 = YearMonth.of(2030, 1);
+
+    private static Investment drawing(String rate) {
+        return new Investment("X", "", JAN_2024, d("100000"), BigDecimal.ZERO,
+                Optional.empty(), Optional.empty(), BigDecimal.ZERO, Optional.empty(),
+                Optional.of(JAN_2024), Optional.of(d("1000")), d(rate));
+    }
+
+    @Test
+    void drawdownChange_fromItsDateTheMonthlyDrawdownIsTheNewAmount() {
+        var inv = drawing("0").withChanges(new InvestmentChange.DrawdownChange(JUN_2024, d("2500")));
+
+        var flows = inv.flows(JAN_2024, YearMonth.of(2024, 8));
+        assertEquals(0, d("1000").compareTo(flows.get(YearMonth.of(2024, 5))));
+        assertEquals(0, d("2500").compareTo(flows.get(JUN_2024)));
+        assertEquals(0, d("2500").compareTo(flows.get(YearMonth.of(2024, 7))));
+    }
+
+    @Test
+    void drawdownChange_growthRateCarriesOnFromTheNewAmount() {
+        var inv = drawing("0.12").withChanges(new InvestmentChange.DrawdownChange(JUN_2024, d("2500")));
+        var factor = Math.pow(1.12, 1.0 / 12);
+
+        var flows = inv.flows(JAN_2024, YearMonth.of(2024, 8));
+        assertEquals(0, d("2500").compareTo(flows.get(JUN_2024)));
+        assertEquals(0, d("2500").multiply(BigDecimal.valueOf(factor)).setScale(6, java.math.RoundingMode.HALF_UP)
+                .compareTo(flows.get(YearMonth.of(2024, 7)).setScale(6, java.math.RoundingMode.HALF_UP)));
+    }
+
+    @Test
+    void drawdownChange_toZeroStopsTheDrawdown() {
+        var inv = drawing("0").withChanges(new InvestmentChange.DrawdownChange(JUN_2024, BigDecimal.ZERO));
+
+        var flows = inv.flows(JAN_2024, YearMonth.of(2024, 9));
+        assertTrue(flows.containsKey(YearMonth.of(2024, 5)));
+        assertFalse(flows.containsKey(JUN_2024));
+        assertFalse(flows.containsKey(YearMonth.of(2024, 9)));
+    }
+
+    @Test
+    void drawdownChange_onAnInvestmentWithNoDrawdown_startsOneAtThatDate() {
+        var inv = STATIC.withChanges(new InvestmentChange.DrawdownChange(JUN_2024, d("1000")));
+
+        var flows = inv.flows(JAN_2024, YearMonth.of(2024, 8));
+        assertFalse(flows.containsKey(YearMonth.of(2024, 5)));
+        assertEquals(0, d("1000").compareTo(flows.get(JUN_2024)));
+        assertEquals(0, d("48000").compareTo(inv.positions(JAN_2024, YearMonth.of(2024, 8)).get(YearMonth.of(2024, 8))));
+    }
+
+    @Test
+    void drawdownChange_beforeTheDrawdownStart_isIgnoredUntilTheStart() {
+        // The drawdown starts in Jun 2024; a change dated earlier takes effect when the drawdown begins.
+        var inv = new Investment("X", "", JAN_2024, d("100000"), BigDecimal.ZERO,
+                Optional.empty(), Optional.empty(), BigDecimal.ZERO, Optional.empty(),
+                Optional.of(JUN_2024), Optional.of(d("1000")), BigDecimal.ZERO)
+                .withChanges(new InvestmentChange.DrawdownChange(YearMonth.of(2024, 3), d("2500")));
+
+        var flows = inv.flows(JAN_2024, YearMonth.of(2024, 8));
+        assertFalse(flows.containsKey(YearMonth.of(2024, 3)));
+        assertEquals(0, d("2500").compareTo(flows.get(JUN_2024)));
+    }
 }
