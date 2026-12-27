@@ -44,7 +44,10 @@ Financial items whose values evolve through configurable parameters, modelled as
 a sealed `FinancialItem` with seven record subtypes:
 
 - **Asset** — growth/depreciation, optional sale date
-- **Investment** — compounding pot with optional drawdown
+- **Investment** — compounding pot with optional drawdown, and dated changes: a sale
+  (fixed amount or percentage, paid to cash or into another investment) or a new
+  monthly drawdown from a date. Sales into another investment are resolved in order
+  by `FinancialModel`, which rejects loops and targets that are not investments
 - **BankAccount** — seeds the starting cash pool
 - **Income** — growing monthly inflow, optional end (no end = runs to the horizon)
 - **Expenditure** — growing monthly outflow, optional end (no end = runs to the horizon)
